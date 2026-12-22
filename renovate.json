@@ -30,5 +30,9 @@
       "groupName": "github actions",
       "separateMajorMinor": false
     }
-  ]
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["at any time"]
+  }
 }
