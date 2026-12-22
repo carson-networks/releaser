@@ -29,6 +29,7 @@ async function run(): Promise<void> {
     client,
     owner,
     repo,
+    sha,
     defaultBump,
     baseBranch
   );

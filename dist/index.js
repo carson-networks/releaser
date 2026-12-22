@@ -36844,68 +36844,61 @@ async function getLatestSemverTag(client, owner, repo) {
         const parsed = parseTag(tag.name);
         if (parsed === null)
             continue;
-        if (latest === null || semver.gt(parsed, parseTag(latest))) {
-            latest = tag.name;
+        if (latest === null || semver.gt(parsed, parseTag(latest.name))) {
+            // commit.sha is the tagged commit, for annotated tags too.
+            latest = { name: tag.name, sha: tag.commit.sha };
         }
     }
     return latest;
 }
 /**
- * Returns the ISO timestamp of a tag's commit, or null if it cannot be
- * determined. Used to filter PRs merged after the tag.
+ * Returns the SHAs of the commits that are reachable from `head` but not from
+ * `base`. If `base` is null, returns every commit reachable from `head`.
  */
-async function getTagCommitDate(client, owner, repo, tag) {
-    try {
-        const { data: ref } = await client.rest.git.getRef({
+async function getCommitsBetween(client, owner, repo, base, head) {
+    if (base === null) {
+        const commits = await client.paginate(client.rest.repos.listCommits, {
             owner,
             repo,
-            ref: `tags/${tag}`,
+            sha: head,
+            per_page: 100,
         });
-        // Lightweight tag: ref points directly to a commit
-        if (ref.object.type === "commit") {
-            const { data: commit } = await client.rest.git.getCommit({
-                owner,
-                repo,
-                commit_sha: ref.object.sha,
-            });
-            return commit.committer.date;
-        }
-        // Annotated tag: ref points to a tag object
-        const { data: tagObj } = await client.rest.git.getTag({
-            owner,
-            repo,
-            tag_sha: ref.object.sha,
-        });
-        return tagObj.tagger.date;
+        return new Set(commits.map((commit) => commit.sha));
     }
-    catch {
-        return null;
+    // A comparison is an object with a page of commits inside it, not a list, so
+    // page through it by hand.
+    const shas = new Set();
+    const perPage = 100;
+    for (let page = 1;; page++) {
+        const { data } = await client.rest.repos.compareCommitsWithBasehead({
+            owner,
+            repo,
+            basehead: `${base}...${head}`,
+            per_page: perPage,
+            page,
+        });
+        for (const commit of data.commits)
+            shas.add(commit.sha);
+        if (data.commits.length < perPage)
+            return shas;
     }
 }
 /**
- * Returns PRs that were merged into `baseBranch` after `since` (ISO date
- * string). If `since` is null, returns all merged PRs on that branch.
+ * Returns PRs that were merged into `baseBranch` by one of `commits`.
  *
  * Results are ordered oldest-merged-first for changelog readability.
  *
  * Implementation notes:
+ * - A PR belongs to a release if its `merge_commit_sha` (the merge, squash or
+ *   last rebased commit) is one of the release's commits. Timestamps cannot
+ *   answer this: GitHub can set `merged_at` later than the merge commit's
+ *   date, and a PR merged while a release is running is not part of it.
  * - We pass `base: baseBranch` so the API filters server-side; only PRs
  *   whose target branch is `baseBranch` are returned.
- * - We sort by `created` (immutable) rather than `updated`. A PR's
- *   `updated_at` changes whenever it is edited, commented on, or labelled —
- *   including after it is merged — so sorting by it would give a misleading
- *   ordering and make cutoff logic incorrect.
- * - We do NOT attempt early termination. The REST API offers no
- *   `merged_at` sort, so we cannot infer from position in the result set
- *   that subsequent pages contain only older merges. A PR opened before
- *   `since` may have sat open and been merged well after it. We therefore
- *   fetch all pages and filter by `merged_at` in process.
+ * - We do NOT attempt early termination. A PR opened long ago may have been
+ *   merged recently, so every page has to be checked.
  */
-async function getMergedPRsSince(client, owner, repo, since, baseBranch = "master") {
-    const sinceDate = since ? new Date(since) : null;
-    // base: baseBranch is enforced server-side by the API.
-    // sort: "created" uses an immutable timestamp; updated_at is not safe
-    // to sort on because it reflects post-merge edits, not merge order.
+async function getMergedPRsInCommits(client, owner, repo, commits, baseBranch = "master") {
     const pulls = await client.paginate(client.rest.pulls.list, {
         owner,
         repo,
@@ -36920,10 +36913,7 @@ async function getMergedPRsSince(client, owner, repo, since, baseBranch = "maste
         // Closed but not merged (e.g. declined PRs).
         if (!raw.merged_at)
             continue;
-        // merged_at is the authoritative timestamp for when the PR landed;
-        // we never use updated_at here.
-        const mergedAt = new Date(raw.merged_at);
-        if (sinceDate && mergedAt <= sinceDate)
+        if (!raw.merge_commit_sha || !commits.has(raw.merge_commit_sha))
             continue;
         interim.push({
             pr: {
@@ -36933,7 +36923,7 @@ async function getMergedPRsSince(client, owner, repo, since, baseBranch = "maste
                 author: raw.user?.login ?? "unknown",
                 labels: raw.labels.map((l) => typeof l === "string" ? l : (l.name ?? "")),
             },
-            mergedAt,
+            mergedAt: new Date(raw.merged_at),
         });
     }
     return interim
@@ -36943,19 +36933,17 @@ async function getMergedPRsSince(client, owner, repo, since, baseBranch = "maste
 /**
  * Resolves the full release context for a repository:
  * - Finds the latest semver tag.
- * - Fetches PRs merged into `baseBranch` since that tag.
+ * - Fetches PRs merged into `baseBranch` between that tag and `sha`.
  * - Determines the effective bump from PR labels + defaultBump.
  */
-async function getReleaseContext(client, owner, repo, defaultBump, baseBranch = "master") {
-    const latestTag = await getLatestSemverTag(client, owner, repo);
-    const since = latestTag
-        ? await getTagCommitDate(client, owner, repo, latestTag)
-        : null;
-    const mergedPRs = await getMergedPRsSince(client, owner, repo, since, baseBranch);
+async function getReleaseContext(client, owner, repo, sha, defaultBump, baseBranch = "master") {
+    const latest = await getLatestSemverTag(client, owner, repo);
+    const commits = await getCommitsBetween(client, owner, repo, latest?.sha ?? null, sha);
+    const mergedPRs = await getMergedPRsInCommits(client, owner, repo, commits, baseBranch);
     const allLabels = mergedPRs.flatMap((pr) => pr.labels);
     resolveBumpFromLabels(allLabels);
     const bump = resolveBump(allLabels, defaultBump);
-    return { latestTag, mergedPRs, bump };
+    return { latestTag: latest?.name ?? null, mergedPRs, bump };
 }
 
 /**
@@ -37074,7 +37062,7 @@ async function run() {
     const { owner, repo } = context.repo;
     const sha = refInput || context.sha;
     const client = createClient(token);
-    const ctx = await getReleaseContext(client, owner, repo, defaultBump, baseBranch);
+    const ctx = await getReleaseContext(client, owner, repo, sha, defaultBump, baseBranch);
     if (ctx.bump === "none") {
         info("Bump is none — skipping tag and release creation.");
         return;

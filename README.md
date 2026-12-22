@@ -133,7 +133,9 @@ permissions:
 
 ## Changelog format
 
-The release body lists every merged PR since the last tag, oldest first:
+The release body lists every merged PR since the last tag, oldest first. A PR is
+included when its merge (or squash, or rebased) commit is in the released commit
+but not in the last tag:
 
 ```markdown
 ## Merged PRs
