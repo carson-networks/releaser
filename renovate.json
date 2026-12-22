@@ -4,9 +4,9 @@
   "enabledManagers": ["npm", "github-actions"],
   "packageRules": [
     {
-      "description": "Stay on TypeScript 6; allow 6.x minors and patches, block 7+",
-      "matchPackageNames": ["typescript"],
-      "allowedVersions": "<7"
+      "description": "Stay on Node 24, the newest runtime GitHub Actions supports (action.yml uses node24)",
+      "matchDepNames": ["node", "@types/node"],
+      "allowedVersions": "<25"
     },
     {
       "description": "Group TypeScript/npm updates into a single PR and refresh the committed action bundle",
@@ -30,5 +30,9 @@
       "groupName": "github actions",
       "separateMajorMinor": false
     }
-  ]
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["at any time"]
+  }
 }

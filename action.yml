@@ -44,5 +44,5 @@ outputs:
 #   pull-requests: read  — list merged PRs to build the changelog
 
 runs:
-  using: "node20"
+  using: "node24"
   main: "dist/index.js"
