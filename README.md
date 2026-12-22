@@ -31,11 +31,11 @@ jobs:
     name: Test and build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version-file: package.json
 
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
@@ -55,7 +55,7 @@ jobs:
       pull-requests: read # list merged PRs to build the changelog
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Create release
         id: releaser
@@ -120,6 +120,21 @@ When no semver tag exists yet, the first version is derived from `default_bump`:
 | `minor`        | `v0.1.0`               |
 | `major`        | `v1.0.0`               |
 | `none`         | _(no release created)_ |
+
+## Development
+
+The Node version is declared in `engines` and `devEngines.runtime`, and the pnpm
+version in `packageManager`, all in `package.json`. The project stays on Node 24,
+the newest runtime GitHub Actions can run an action on. Enable the Corepack that
+ships with Node once per installation:
+
+```bash
+corepack enable
+pnpm install
+```
+
+`pnpm bundle` rebuilds `dist/index.js`, which is committed because GitHub runs
+it directly.
 
 ## Permissions
 
